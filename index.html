@@ -331,14 +331,23 @@ function normalize(r){
 
 /* ---------- storage ---------- */
 let DB = new Map();
-function load(){
-  try{ const a = JSON.parse(localStorage.getItem(STORE)||"[]"); a.forEach(x=>DB.set(x.id,x)); }catch(e){}
+const RECKEY = "wwa-records";
+// Records live in IndexedDB (a year of products is far past localStorage's ~5 MB cap).
+// Older versions kept them in localStorage; those are moved over once and the old copy removed.
+async function load(){
+  let a = null;
+  try{ a = await IDB.get(RECKEY); }catch(e){}
+  if(!Array.isArray(a)){
+    try{ a = JSON.parse(localStorage.getItem(STORE)||"[]"); }catch(e){ a = []; }
+    if(a.length && await IDB.set(RECKEY, a)) try{ localStorage.removeItem(STORE); }catch(e){}
+  }
+  a.forEach(x=>DB.set(x.id,x));
 }
-function save(){
-  try{ localStorage.setItem(STORE, JSON.stringify([...DB.values()])); return true; }
-  catch(e){ return false; }
+async function save(){
+  const ok = await IDB.set(RECKEY, [...DB.values()]);
+  if(ok) try{ localStorage.removeItem(STORE); }catch(e){}
+  return ok;
 }
-load();
 
 /* ---------- import ---------- */
 function extractArray(txt){
@@ -369,7 +378,7 @@ async function importFiles(files){
       }
     }catch(e){ bad.push(`${f.name}: ${e.message}`); }
   }
-  const ok = save();
+  const ok = await save();
   st.innerHTML = `Loaded <b>${added}</b> new, <b>${updated}</b> updated, ${same} unchanged` +
     (dupes?` · ${dupes} duplicate record${dupes>1?"s":""} in the file${dupes>1?"s were":" was"} merged`:"") +
     ` · <b>${DB.size}</b> products stored.` +
@@ -387,7 +396,7 @@ drop.addEventListener("drop",ev=>{ const fs=[...ev.dataTransfer.files]; if(fs.le
 $("#clear").addEventListener("click",()=>{
   if(!DB.size) return;
   if(!confirm(`Remove all ${DB.size} stored WWA records from this browser? Your Bifrost export files are not affected.`)) return;
-  DB.clear(); try{ localStorage.removeItem(STORE); }catch(e){}
+  DB.clear(); IDB.del(RECKEY); try{ localStorage.removeItem(STORE); }catch(e){}
   $("#status").textContent = "Stored records cleared."; render();
 });
 
@@ -1664,7 +1673,7 @@ function stage(s, text, name){
   if(OC.sources.length && VIEW==="obs") renderObs(LAST);
 })();
 
-render();
+load().then(render, render);
 })();
 </script>
 </body>
