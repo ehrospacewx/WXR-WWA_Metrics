@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Merge Bifrost WWA metrics exports into the shared file the verification page loads.
 
-Drop raw exports (the JSON .txt or .json from Bifrost) into data/bifrost/ and push.
-The GitHub Action runs this script, which:
+Upload raw exports (the JSON .txt or .json from Bifrost) to the repo, either at the top
+level or in data/bifrost/. The GitHub Action runs this script, which:
 
   1. reads data/wwa/records.json (everything published so far),
-  2. merges every export in data/bifrost/, keeping the highest revision of each product,
+  2. merges every export it finds, keeping the highest revision of each product,
   3. keeps only the fields the page scores (forecaster names, WMO text, map geometry
      and other unused fields are dropped),
-  4. writes data/wwa/records.json and removes the processed exports from data/bifrost/.
+  4. writes data/wwa/records.json and removes the processed exports.
+
+Files at the top level that are not Bifrost exports are left alone.
 
 Standard library only.   python scripts/build_wwa.py
 """
@@ -16,7 +18,7 @@ import json, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path.cwd()  # the Action runs from the repo root; the script may sit in scripts/ or at the top
 INBOX = ROOT / "data" / "bifrost"
 OUT = ROOT / "data" / "wwa" / "records.json"
 
@@ -71,13 +73,18 @@ def main():
         for r in json.loads(OUT.read_text()).get("records", []):
             recs[r.get("historyId") or r.get("_id")] = r
     before = len(recs)
-    files = sorted(p for p in INBOX.glob("*") if p.is_file() and p.suffix.lower() in (".txt", ".json"))
-    added = updated = 0
-    for p in files:
+    cand = [p for d in (INBOX, ROOT) for p in sorted(d.glob("*"))
+            if p.is_file() and p.suffix.lower() in (".txt", ".json")]
+    files, added, updated = [], 0, 0
+    for p in cand:
         try:
             raw = records_in(p.read_text(encoding="utf-8", errors="replace"))
-        except Exception as e:
-            sys.exit(f"{p.name}: not a Bifrost WWA JSON export ({e})")
+        except Exception:
+            raw = []
+        if not any(isinstance(r, dict) and r.get("issuedCriteria") for r in raw):
+            print(f"{p.relative_to(ROOT)}: not a Bifrost WWA export, left alone")
+            continue
+        files.append(p)
         n = 0
         for r in raw:
             if not isinstance(r, dict) or not r.get("issuedCriteria"):
