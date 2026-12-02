@@ -203,7 +203,8 @@ details.method p,details.method li{color:var(--ink-2);max-width:900px}
 
 <section class="panel" id="loadPanel">
   <h2>Bifrost exports</h2>
-  <p class="sub">Load one or more WWA metrics exports (the JSON <code>.txt</code> or <code>.json</code> file). Both views score these products. Files are read in this browser and kept only on this computer; nothing is uploaded. Re-loading an overlapping export updates records instead of duplicating them.</p>
+  <p class="sub">Everyone who opens this page sees the <b>shared records</b> published to the site. To add a new Bifrost WWA metrics export (the JSON <code>.txt</code> or <code>.json</code>) for everyone, <a href="https://github.com/ehrospacewx/WXR-WWA_Metrics/upload/main/data/bifrost" target="_blank" rel="noopener">upload it to the repo's <code>data/bifrost</code> folder</a>; it shows up here a minute or two later. To preview an export just for yourself, drop it below: it is read in this browser and kept only on this computer.</p>
+  <div class="status" id="shared" style="margin:0 0 10px"></div>
   <div class="drop" id="drop">
     <strong>Drop Bifrost export files here</strong> or
     <button type="button" class="btn primary" id="pick">Choose files</button>
@@ -213,7 +214,7 @@ details.method p,details.method li{color:var(--ink-2);max-width:900px}
     <button type="button" class="btn" id="expCases">Cases CSV</button>
     <button type="button" class="btn" id="expScore">Scorecard CSV</button>
     <button type="button" class="btn" onclick="window.print()">Print report</button>
-    <button type="button" class="btn danger" id="clear">Clear stored records</button>
+    <button type="button" class="btn danger" id="clear">Clear my local files</button>
   </div>
   <div class="status" id="status" role="status" aria-live="polite"></div>
 </section>
@@ -330,8 +331,10 @@ function normalize(r){
 }
 
 /* ---------- storage ---------- */
-let DB = new Map();
-const RECKEY = "wwa-records";
+let DB = new Map();          // what the page scores: shared records + this browser's own uploads
+const SHARED = new Map(), LOCAL = new Map();
+let SHAREDINFO = null;
+const RECKEY = "wwa-records", SHAREDURL = "data/wwa/records.json";
 // Records live in IndexedDB (a year of products is far past localStorage's ~5 MB cap).
 // Older versions kept them in localStorage; those are moved over once and the old copy removed.
 async function load(){
@@ -341,10 +344,37 @@ async function load(){
     try{ a = JSON.parse(localStorage.getItem(STORE)||"[]"); }catch(e){ a = []; }
     if(a.length && await IDB.set(RECKEY, a)) try{ localStorage.removeItem(STORE); }catch(e){}
   }
-  a.forEach(x=>DB.set(x.id,x));
+  a.forEach(x=>LOCAL.set(x.id,x));
+  // shared records everyone sees (published by the "Publish Bifrost exports" action)
+  try{
+    const res = await fetch(SHAREDURL, {cache:"no-cache"});
+    if(res.ok){
+      const j = await res.json();
+      (j.records||[]).forEach(raw=>{ if(raw && raw.issuedCriteria){ const n=normalize(raw); const p=SHARED.get(n.id); if(!p || n.rev>p.rev) SHARED.set(n.id,n); } });
+      SHAREDINFO = {count:SHARED.size, updated:j.updated, first:j.first, last:j.last};
+    }
+  }catch(e){}
+  // local copies that the shared file now has (same or newer revision) are no longer needed
+  let pruned = 0;
+  for(const [id,x] of LOCAL){ const s=SHARED.get(id); if(s && s.rev>=x.rev){ LOCAL.delete(id); pruned++; } }
+  if(pruned) save();
+  rebuild();
+}
+function rebuild(){
+  DB = new Map(SHARED);
+  for(const [id,x] of LOCAL){ const s=DB.get(id); if(!s || x.rev>=s.rev) DB.set(id,x); }
+}
+function sharedLine(){
+  const el = $("#shared"); if(!el) return;
+  if(!SHAREDINFO){ el.innerHTML = `<span class="sub">No shared records published yet.</span>`; return; }
+  const d = SHAREDINFO.updated ? new Date(SHAREDINFO.updated) : null;
+  el.innerHTML = `Shared records: <b>${SHAREDINFO.count}</b> products` +
+    (SHAREDINFO.first?` issued ${SHAREDINFO.first.slice(0,10)} to ${SHAREDINFO.last.slice(0,10)}`:"") +
+    (d&&!isNaN(d)?` · published ${d.toISOString().slice(0,16).replace("T"," ")}Z`:"") +
+    (LOCAL.size?` · plus <b>${LOCAL.size}</b> from your own files in this browser only`:"");
 }
 async function save(){
-  const ok = await IDB.set(RECKEY, [...DB.values()]);
+  const ok = await IDB.set(RECKEY, [...LOCAL.values()]);
   if(ok) try{ localStorage.removeItem(STORE); }catch(e){}
   return ok;
 }
@@ -372,8 +402,9 @@ async function importFiles(files){
       for(const raw of arr){ if(!raw || !raw.issuedCriteria) continue; const n = normalize(raw); const p = seen.get(n.id); if(p){ dupes++; if(n.rev<=p.rev) continue; } seen.set(n.id,n); }
       for(const n of seen.values()){
         const p = DB.get(n.id);
-        if(!p){ DB.set(n.id,n); added++; }
-        else if(n.rev>=p.rev){ DB.set(n.id,n); if(n.rev>p.rev) updated++; else same++; }
+        if(!p){ DB.set(n.id,n); LOCAL.set(n.id,n); added++; }
+        else if(n.rev>p.rev){ DB.set(n.id,n); LOCAL.set(n.id,n); updated++; }
+        else if(n.rev===p.rev && !SHARED.has(n.id)){ DB.set(n.id,n); LOCAL.set(n.id,n); same++; }
         else same++;
       }
     }catch(e){ bad.push(`${f.name}: ${e.message}`); }
@@ -381,11 +412,11 @@ async function importFiles(files){
   const ok = await save();
   st.innerHTML = `Loaded <b>${added}</b> new, <b>${updated}</b> updated, ${same} unchanged` +
     (dupes?` · ${dupes} duplicate record${dupes>1?"s":""} in the file${dupes>1?"s were":" was"} merged`:"") +
-    ` · <b>${DB.size}</b> products stored.` +
+    ` · <b>${DB.size}</b> products in view${LOCAL.size?` (${LOCAL.size} from your files, kept in this browser only)`:""}.` +
     (ok?"":` <span class="err">This browser's storage is full, so these records are kept only until the page is closed.</span>`) +
     bad.map(b=>`<br><span class="err">${esc(b)}</span>`).join("");
-  F.month = "latest";
-  render();
+  F.month = "all";
+  sharedLine(); render();
 }
 const drop = $("#drop"), file = $("#file");
 $("#pick").addEventListener("click",()=>file.click());
@@ -394,14 +425,15 @@ file.addEventListener("change",()=>{ if(file.files.length) importFiles([...file.
 ["dragleave","drop"].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.remove("over");}));
 drop.addEventListener("drop",ev=>{ const fs=[...ev.dataTransfer.files]; if(fs.length) importFiles(fs); });
 $("#clear").addEventListener("click",()=>{
-  if(!DB.size) return;
-  if(!confirm(`Remove all ${DB.size} stored WWA records from this browser? Your Bifrost export files are not affected.`)) return;
-  DB.clear(); IDB.del(RECKEY); try{ localStorage.removeItem(STORE); }catch(e){}
-  $("#status").textContent = "Stored records cleared."; render();
+  if(!LOCAL.size){ $("#status").textContent = "No local files to clear. Shared records can only be changed in the repo."; return; }
+  if(!confirm(`Remove the ${LOCAL.size} records you loaded from your own files in this browser? The shared records everyone sees are not affected.`)) return;
+  LOCAL.clear(); IDB.del(RECKEY); try{ localStorage.removeItem(STORE); }catch(e){}
+  rebuild(); sharedLine();
+  $("#status").textContent = "Your local files were cleared."; render();
 });
 
 /* ---------- filters ---------- */
-const F = { month:"latest", from:"", to:"", stn:"all", day:null, leadKind:"ltgwatch", q:"", out:"all", tz:"utc", todKind:"all" };
+const F = { month:"all", from:"", to:"", stn:"all", day:null, leadKind:"ltgwatch", q:"", out:"all", tz:"utc", todKind:"all" };
 function range(all){
   if(F.from || F.to){
     const a = F.from ? Date.parse(F.from+"T00:00:00Z") : -Infinity;
@@ -823,12 +855,12 @@ function render(){
   const app = $("#app");
   if(!DB.size){
     LAST=null;
-    app.innerHTML = `<div class="panel empty">No WWA records loaded yet. Load a Bifrost WWA metrics export above to see the scorecard.</div>`;
+    app.innerHTML = `<div class="panel empty">No WWA records yet. Publish a Bifrost WWA metrics export to the repo, or load one above to preview it, to see the scorecard.</div>`;
     if(!$("#status").textContent) $("#status").textContent = "";
     $("#filters").innerHTML = ""; renderObs(null);
     return;
   }
-  if(!$("#status").innerHTML) $("#status").innerHTML = `<b>${DB.size}</b> products stored in this browser.`;
+
   const A = analyze(); LAST = A;
   const months = [...new Set(A.all.map(r=>monKey(r.issue)))].sort().reverse();
   const stns = [...new Set(A.all.map(r=>r.stn))].sort();
@@ -1673,7 +1705,7 @@ function stage(s, text, name){
   if(OC.sources.length && VIEW==="obs") renderObs(LAST);
 })();
 
-load().then(render, render);
+load().then(()=>{ sharedLine(); render(); }, render);
 })();
 </script>
 </body>
