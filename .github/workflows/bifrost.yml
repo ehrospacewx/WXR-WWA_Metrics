@@ -2,6 +2,8 @@ name: Publish Bifrost exports
 on:
   push:
     paths:
+      - "*.txt"
+      - "*.json"
       - "data/bifrost/**"
   workflow_dispatch:
 permissions:
@@ -18,12 +20,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Merge exports into data/wwa/records.json
-        run: python scripts/build_wwa.py
+        run: python "$(ls scripts/build_wwa.py build_wwa.py 2>/dev/null | head -1)"
       - name: Commit
         run: |
           git config user.name "wwa-verification-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add -A data/wwa data/bifrost
+          git add -A .
           if git diff --cached --quiet; then echo "Nothing new"; exit 0; fi
           git commit -m "Publish Bifrost WWA records"
           git pull --rebase -X theirs origin main
